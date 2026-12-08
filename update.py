@@ -33,12 +33,13 @@ import requests
 
 # ----------------------------------------------------------------- settings
 INCLUDE_ALL_FO_STOCKS = False  # False: only sectors.csv, in its order; True: + every F&O stock
+SPLIT_THRESHOLD = 0.02   # NSE adjusts "previous close" on split/bonus ex-dates; bigger gaps = corporate action
 INDEX_NAMES = {"NIFTY": "Nifty 50", "BANKNIFTY": "Nifty Bank"}  # sheet symbol -> NSE index name
 IST = ZoneInfo("Asia/Kolkata")
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(ROOT, "data")
-CLOSES_DIR = os.path.join(DATA, "closes")
+CLOSES_DIR = os.path.join(DATA, "bhav")     # {SYMBOL: [close, NSE previous close]}
 CYCLES_DIR = os.path.join(DATA, "cycles")
 SECTORS_CSV = os.path.join(ROOT, "sectors.csv")
 
@@ -106,7 +107,7 @@ def _col(head, *names):
 
 
 def parse_cm(content):
-    """Bhavcopy -> {SYMBOL: close}. EQ series preferred."""
+    """Bhavcopy -> {SYMBOL: [close, previous close]}. EQ series preferred."""
     try:
         rows = list(csv.reader(io.StringIO(_csv_text(content))))
     except (zipfile.BadZipFile, csv.Error):
@@ -117,15 +118,20 @@ def parse_cm(content):
     i_sym = _col(head, "TckrSymb", "SYMBOL")
     i_ser = _col(head, "SctySrs", "SERIES")
     i_cls = _col(head, "ClsPric", "CLOSE_PRICE")
+    i_prv = _col(head, "PrvsClsgPric", "PREV_CLOSE")
     if i_sym is None or i_cls is None:
         return None  # an error page, not a bhavcopy
     eq, other = {}, {}
     for row in rows[1:]:
         try:
             sym = row[i_sym].strip().upper()
-            px = float(row[i_cls].strip())
+            px = [float(row[i_cls].strip()), None]
         except (IndexError, ValueError):
             continue
+        try:
+            px[1] = float(row[i_prv].strip()) if i_prv is not None else None
+        except (IndexError, ValueError):
+            pass
         ser = row[i_ser].strip().upper() if i_ser is not None else "EQ"
         if ser == "EQ":
             eq[sym] = px
@@ -144,7 +150,7 @@ def cm_urls(d):
 
 
 def closes_for(d):
-    """Closing prices for one day (cached in data/closes), or None if no trading."""
+    """{SYMBOL: [close, prev close]} for one day (cached in data/bhav), or None if no trading."""
     path = os.path.join(CLOSES_DIR, f"{d:%Y-%m-%d}.json")
     if os.path.exists(path):
         with open(path, encoding="utf-8") as f:
@@ -197,7 +203,7 @@ def prices_for(d):
     p = closes_for(d)
     if not p:
         return None
-    return {**p, **index_closes_for(d)}
+    return {**p, **{k: [v, None] for k, v in index_closes_for(d).items()}}
 
 
 def fo_symbols(d):
@@ -284,23 +290,35 @@ def build(today):
         symbols = sorted(set(sectors) | set(fo_symbols(latest)))
     else:
         symbols = list(sectors)          # your order from sectors.csv
-    latest_px = day_px.get(latest, clear_px)
+
+    def series(sym):
+        """[clearing, close day1, close day2, ...] adjusted for splits / bonuses."""
+        none = [None, None]
+        raw = [clear_px.get(sym, none)[0]] + [day_px[x].get(sym, none)[0] for x in dates]
+        prevs = [day_px[x].get(sym, none)[1] for x in dates]
+        adj = list(raw)
+        for i, prev in enumerate(prevs):           # day i+1 in raw/adj
+            before = raw[i]
+            if prev and before and abs(prev / before - 1) > SPLIT_THRESHOLD:
+                factor = prev / before               # e.g. 1:2 split -> 0.5
+                for j in range(i + 1):
+                    if adj[j] is not None:
+                        adj[j] *= factor
+        return [round(v, 2) if v is not None else None for v in adj]
+
+    rows = []
+    for s in symbols:
+        sr = series(s)
+        last = next((v for v in reversed(sr) if v is not None), None)
+        rows.append({"symbol": s, "sector": sectors.get(s, ""),
+                     "clearing": sr[0], "last": last, "closes": sr[1:]})
 
     return {
         "updated": dt.datetime.now(IST).strftime("%d %b %Y %H:%M IST"),
         "clearing_date": f"{clearing:%Y-%m-%d}",
         "expiry_date": f"{expiry:%Y-%m-%d}",
         "dates": [f"{x:%Y-%m-%d}" for x in dates],
-        "stocks": [
-            {
-                "symbol": s,
-                "sector": sectors.get(s, ""),
-                "clearing": clear_px.get(s),
-                "last": latest_px.get(s),
-                "closes": [day_px[x].get(s) for x in dates],
-            }
-            for s in symbols
-        ],
+        "stocks": rows,
     }
 
 
