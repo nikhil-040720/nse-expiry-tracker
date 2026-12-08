@@ -36,6 +36,7 @@ INCLUDE_ALL_FO_STOCKS = False  # False: only sectors.csv, in its order; True: + 
 # Split / bonus detection: a one-day move of more than 30% that lands within 6% of a
 # standard ratio (1:2 split or 1:1 bonus = 0.5, 1:5 split = 0.2, 1:2 bonus = 0.667 ...)
 SPLIT_FACTORS = [1/2, 1/3, 1/4, 1/5, 1/10, 2/3, 3/4, 4/5]
+CLEARING_CSV = os.path.join(os.path.dirname(os.path.abspath(__file__)), "clearing_overrides.csv")
 SPLITS_CSV = os.path.join(os.path.dirname(os.path.abspath(__file__)), "splits.csv")
 INDEX_NAMES = {"NIFTY": "Nifty 50", "BANKNIFTY": "Nifty Bank"}  # sheet symbol -> NSE index name
 IST = ZoneInfo("Asia/Kolkata")
@@ -324,6 +325,20 @@ def read_manual_splits():
     return out
 
 
+def read_clearing_overrides(clearing):
+    """clearing_overrides.csv: clearing_date,symbol,price - your own clearing price wins."""
+    out = {}
+    if os.path.exists(CLEARING_CSV):
+        with open(CLEARING_CSV, encoding="utf-8-sig", newline="") as f:
+            for row in csv.DictReader(f):
+                try:
+                    if dt.date.fromisoformat(row["clearing_date"].strip()) == clearing:
+                        out[row["symbol"].strip().upper()] = float(row["price"])
+                except (KeyError, ValueError):
+                    continue
+    return out
+
+
 def same_as(a, b):
     """True if two days have identical closes for (almost) every stock -> a re-served file."""
     common = [s for s in a if s in b]
@@ -356,6 +371,7 @@ def build(today):
         symbols = list(sectors)          # your order from sectors.csv
 
     manual = read_manual_splits()
+    clearing_fix = read_clearing_overrides(clearing)
 
     def series(sym):
         """[clearing, close day1, close day2, ...] adjusted for splits / bonuses."""
@@ -373,6 +389,8 @@ def build(today):
     rows = []
     for s in symbols:
         sr = series(s)
+        if s in clearing_fix:
+            sr[0] = clearing_fix[s]
         last = next((v for v in reversed(sr) if v is not None), None)
         rows.append({"symbol": s, "sector": sectors.get(s, ""),
                      "clearing": sr[0], "last": last, "closes": sr[1:]})
