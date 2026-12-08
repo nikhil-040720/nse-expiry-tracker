@@ -31,7 +31,8 @@ from zoneinfo import ZoneInfo
 import requests
 
 # ----------------------------------------------------------------- settings
-INCLUDE_ALL_FO_STOCKS = True   # True: every F&O stock + sectors.csv; False: only sectors.csv
+INCLUDE_ALL_FO_STOCKS = False  # False: only sectors.csv, in its order; True: + every F&O stock
+INDEX_NAMES = {"NIFTY": "Nifty 50", "BANKNIFTY": "Nifty Bank"}  # sheet symbol -> NSE index name
 IST = ZoneInfo("Asia/Kolkata")
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -160,6 +161,44 @@ def closes_for(d):
     return None
 
 
+def index_closes_for(d):
+    """Closing values of the indices in INDEX_NAMES for one day (cached in data/index_closes)."""
+    path = os.path.join(DATA, "index_closes", f"{d:%Y-%m-%d}.json")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    content = fetch(f"https://nsearchives.nseindia.com/content/indices/ind_close_all_{d:%d%m%Y}.csv")
+    if content is None:
+        return {}
+    rows = list(csv.reader(io.StringIO(_csv_text(content))))
+    if not rows:
+        return {}
+    head = [h.strip() for h in rows[0]]
+    i_name, i_cls = _col(head, "Index Name"), _col(head, "Closing Index Value")
+    if i_name is None or i_cls is None:
+        return {}
+    by_name = {}
+    for r in rows[1:]:
+        try:
+            by_name[r[i_name].strip().upper()] = float(r[i_cls].strip())
+        except (IndexError, ValueError):
+            continue
+    out = {sym: by_name[name.upper()] for sym, name in INDEX_NAMES.items() if name.upper() in by_name}
+    if out:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(out, f)
+    return out
+
+
+def prices_for(d):
+    """Stocks + indices for one day, or None if it was not a trading day."""
+    p = closes_for(d)
+    if not p:
+        return None
+    return {**p, **index_closes_for(d)}
+
+
 def fo_symbols(d):
     """Stocks that have futures (F&O list) as of day d. Cached in data/fo_symbols.json."""
     path = os.path.join(DATA, "fo_symbols.json")
@@ -204,7 +243,7 @@ def last_trading_day(nominal):
     d = nominal
     for _ in range(10):
         if d.weekday() < 5:
-            p = closes_for(d)
+            p = prices_for(d)
             if p:
                 return d, p
         d -= ONE_DAY
@@ -231,7 +270,7 @@ def build(today):
     d, end = clearing + ONE_DAY, min(today, expiry)
     while d <= end:
         if d.weekday() < 5:
-            p = closes_for(d)
+            p = prices_for(d)
             if p:
                 dates.append(d)
                 day_px[d] = p
@@ -239,9 +278,10 @@ def build(today):
 
     latest = dates[-1] if dates else clearing
     sectors = read_sectors()
-    symbols = set(sectors)
-    if INCLUDE_ALL_FO_STOCKS or not symbols:
-        symbols |= set(fo_symbols(latest))
+    if INCLUDE_ALL_FO_STOCKS or not sectors:
+        symbols = sorted(set(sectors) | set(fo_symbols(latest)))
+    else:
+        symbols = list(sectors)          # your order from sectors.csv
     latest_px = day_px.get(latest, clear_px)
 
     return {
@@ -257,7 +297,7 @@ def build(today):
                 "last": latest_px.get(s),
                 "closes": [day_px[x].get(s) for x in dates],
             }
-            for s in sorted(symbols)
+            for s in symbols
         ],
     }
 

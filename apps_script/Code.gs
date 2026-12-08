@@ -31,6 +31,7 @@ const STYLE = {
   INPUT_BG: '#fff2cc', DATA_FONT: 'Lora', HEAD_FONT: 'Arial',
 };
 
+const GF_INDEX = { NIFTY: 'INDEXNSE:NIFTY_50', BANKNIFTY: 'INDEXNSE:NIFTY_BANK' };
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /* ================================================================ menu */
@@ -200,7 +201,8 @@ function refresh() {
     SpreadsheetApp.newRichTextValue().setText(s.symbol).setLinkUrl(chartUrl_(s.symbol)).build()]));
   sh.getRange(F, COL.SECTOR, n, 1).setValues(stocks.map(s => [s.sector || '']));
   sh.getRange(F, COL.CMP, n, 1).setFormulas(stocks.map((s, i) =>
-    [`=IFERROR(GOOGLEFINANCE("NSE:"&A${F + i}),${s.last == null ? '""' : s.last})`]));
+    [`=IFERROR(GOOGLEFINANCE(${GF_INDEX[s.symbol] ? `"${GF_INDEX[s.symbol]}"` : `"NSE:"&A${F + i}`}),` +
+     `${s.last == null ? '""' : s.last})`]));
   sh.getRange(F, COL.CLR, n, 1).setValues(stocks.map(s => [num_(s.clearing)]));
   if (nd) {
     sh.getRange(F, COL.DATE, n, nd).setValues(stocks.map(s =>
