@@ -7,11 +7,10 @@ Downloads NSE bhavcopies and writes data/cycle.json, which the Google Sheet
 
 Every run it works out the current expiry cycle by itself:
   * expiry      = last Tuesday of the month
-  * clearing    = the trading day BEFORE the previous expiry
-                  (e.g. expiry Tue 24 Nov -> clearing Mon 23 Nov; holidays are
-                  detected automatically, because NSE publishes no bhavcopy)
-  * dates       = every trading day after clearing (so starting on the
-                  previous expiry day), up to today / current expiry
+  * clearing    = the previous expiry day: last trading day on or before
+                  the last Tuesday (24 Nov 2026 was a holiday -> 23 Nov)
+  * dates       = every trading day after clearing, up to today / current expiry
+  * splits / bonuses are adjusted automatically
 
 Usage
   python update.py           -> update data/ only (used by GitHub Actions)
@@ -23,6 +22,7 @@ import datetime as dt
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -33,13 +33,17 @@ import requests
 
 # ----------------------------------------------------------------- settings
 INCLUDE_ALL_FO_STOCKS = False  # False: only sectors.csv, in its order; True: + every F&O stock
-SPLIT_THRESHOLD = 0.02   # NSE adjusts "previous close" on split/bonus ex-dates; bigger gaps = corporate action
+# Split / bonus detection: a one-day move of more than 30% that lands within 6% of a
+# standard ratio (1:2 split or 1:1 bonus = 0.5, 1:5 split = 0.2, 1:2 bonus = 0.667 ...)
+SPLIT_FACTORS = [1/2, 1/3, 1/4, 1/5, 1/10, 2/3, 3/4, 4/5]
+SPLITS_CSV = os.path.join(os.path.dirname(os.path.abspath(__file__)), "splits.csv")
 INDEX_NAMES = {"NIFTY": "Nifty 50", "BANKNIFTY": "Nifty Bank"}  # sheet symbol -> NSE index name
 IST = ZoneInfo("Asia/Kolkata")
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(ROOT, "data")
-CLOSES_DIR = os.path.join(DATA, "bhav")     # {SYMBOL: [close, NSE previous close]}
+CLOSES_DIR = os.path.join(DATA, "eod")      # {SYMBOL: [close, NSE previous close]}
+OLD_CACHE_DIRS = ["closes", "bhav"]           # removed automatically
 CYCLES_DIR = os.path.join(DATA, "cycles")
 SECTORS_CSV = os.path.join(ROOT, "sectors.csv")
 
@@ -106,8 +110,10 @@ def _col(head, *names):
     return None
 
 
-def parse_cm(content):
-    """Bhavcopy -> {SYMBOL: [close, previous close]}. EQ series preferred."""
+def parse_cm(content, day=None):
+    """Bhavcopy -> {SYMBOL: [close, previous close]}. EQ series preferred.
+    Returns None if the file is not a bhavcopy for `day` (NSE sometimes serves
+    the previous day's file for a holiday)."""
     try:
         rows = list(csv.reader(io.StringIO(_csv_text(content))))
     except (zipfile.BadZipFile, csv.Error):
@@ -119,6 +125,11 @@ def parse_cm(content):
     i_ser = _col(head, "SctySrs", "SERIES")
     i_cls = _col(head, "ClsPric", "CLOSE_PRICE")
     i_prv = _col(head, "PrvsClsgPric", "PREV_CLOSE")
+    i_dt = _col(head, "TradDt", "DATE1")
+    if day is not None and i_dt is not None and len(rows[1]) > i_dt:
+        file_day = _parse_day(rows[1][i_dt])
+        if file_day is not None and file_day != day:
+            return None
     if i_sym is None or i_cls is None:
         return None  # an error page, not a bhavcopy
     eq, other = {}, {}
@@ -142,6 +153,16 @@ def parse_cm(content):
     return eq
 
 
+def _parse_day(text):
+    text = text.strip()
+    for fmt in ("%Y-%m-%d", "%d-%b-%Y", "%d-%m-%Y", "%d%m%Y"):
+        try:
+            return dt.datetime.strptime(text, fmt).date()
+        except ValueError:
+            pass
+    return None
+
+
 def cm_urls(d):
     return [
         f"https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{d:%Y%m%d}_F_0000.csv.zip",
@@ -159,7 +180,7 @@ def closes_for(d):
         content = fetch(url)
         if content is None:
             continue
-        prices = parse_cm(content)
+        prices = parse_cm(content, d)
         if prices:
             os.makedirs(CLOSES_DIR, exist_ok=True)
             with open(path, "w", encoding="utf-8") as f:
@@ -247,14 +268,23 @@ def cycle_for(today):
 
 
 def last_trading_day(nominal):
+    """Last real trading day on or before `nominal`, with its prices.
+    A day whose file just repeats the previous day's prices (holiday) is skipped."""
+    found = []
     d = nominal
-    for _ in range(10):
+    for _ in range(15):
         if d.weekday() < 5:
             p = prices_for(d)
             if p:
-                return d, p
+                found.append((d, p))
+                if len(found) == 2:
+                    break
         d -= ONE_DAY
-    raise RuntimeError(f"No bhavcopy found in the 10 days up to {nominal}")
+    if not found:
+        raise RuntimeError(f"No bhavcopy found in the 15 days up to {nominal}")
+    if len(found) == 2 and same_as(found[0][1], found[1][1]):
+        return found[1]
+    return found[0]
 
 
 def read_sectors():
@@ -269,17 +299,51 @@ def read_sectors():
 
 
 # ------------------------------------------------------------------- main
+def split_factor(before, after):
+    """Ratio to multiply older prices by, if before -> after looks like a split/bonus."""
+    if not before or not after:
+        return None
+    r = after / before
+    if r > 0.7:
+        return None
+    best = min(SPLIT_FACTORS, key=lambda f: abs(r / f - 1))
+    return best if abs(r / best - 1) <= 0.06 else None
+
+
+def read_manual_splits():
+    """Optional splits.csv: symbol,ex_date (YYYY-MM-DD),factor - for anything not detected."""
+    out = {}
+    if os.path.exists(SPLITS_CSV):
+        with open(SPLITS_CSV, encoding="utf-8-sig", newline="") as f:
+            for row in csv.DictReader(f):
+                try:
+                    out[(row["symbol"].strip().upper(),
+                         dt.date.fromisoformat(row["ex_date"].strip()))] = float(row["factor"])
+                except (KeyError, ValueError):
+                    continue
+    return out
+
+
+def same_as(a, b):
+    """True if two days have identical closes for (almost) every stock -> a re-served file."""
+    common = [s for s in a if s in b]
+    if len(common) < 100:
+        return False
+    same = sum(1 for s in common if a[s][0] == b[s][0])
+    return same / len(common) > 0.95
+
+
 def build(today):
     prev_expiry_nominal, expiry = cycle_for(today)
-    prev_expiry, _ = last_trading_day(prev_expiry_nominal)            # actual expiry day
-    clearing, clear_px = last_trading_day(prev_expiry - ONE_DAY)      # trading day before it
+    clearing, clear_px = last_trading_day(prev_expiry_nominal)        # actual expiry day
 
     dates, day_px = [], {}
     d, end = clearing + ONE_DAY, min(today, expiry)
     while d <= end:
         if d.weekday() < 5:
             p = prices_for(d)
-            if p:
+            prev_day_px = day_px[dates[-1]] if dates else clear_px
+            if p and not same_as(p, prev_day_px):
                 dates.append(d)
                 day_px[d] = p
         d += ONE_DAY
@@ -291,16 +355,16 @@ def build(today):
     else:
         symbols = list(sectors)          # your order from sectors.csv
 
+    manual = read_manual_splits()
+
     def series(sym):
         """[clearing, close day1, close day2, ...] adjusted for splits / bonuses."""
         none = [None, None]
         raw = [clear_px.get(sym, none)[0]] + [day_px[x].get(sym, none)[0] for x in dates]
-        prevs = [day_px[x].get(sym, none)[1] for x in dates]
         adj = list(raw)
-        for i, prev in enumerate(prevs):           # day i+1 in raw/adj
-            before = raw[i]
-            if prev and before and abs(prev / before - 1) > SPLIT_THRESHOLD:
-                factor = prev / before               # e.g. 1:2 split -> 0.5
+        for i, x in enumerate(dates):                # raw[i] = day before x, raw[i+1] = x
+            factor = manual.get((sym, x)) or split_factor(raw[i], raw[i + 1])
+            if factor:
                 for j in range(i + 1):
                     if adj[j] is not None:
                         adj[j] *= factor
@@ -343,6 +407,8 @@ def main():
         print("If this happens on GitHub Actions, run update.py --push on your own PC instead.")
         sys.exit(2)
 
+    for old in OLD_CACHE_DIRS:
+        shutil.rmtree(os.path.join(DATA, old), ignore_errors=True)
     os.makedirs(CYCLES_DIR, exist_ok=True)
     for path in (os.path.join(DATA, "cycle.json"),
                  os.path.join(CYCLES_DIR, f"{out['expiry_date']}.json")):
