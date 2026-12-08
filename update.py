@@ -7,10 +7,11 @@ Downloads NSE bhavcopies and writes data/cycle.json, which the Google Sheet
 
 Every run it works out the current expiry cycle by itself:
   * expiry      = last Tuesday of the month
-  * clearing    = last trading day on or before the previous expiry
-                  (a holiday on expiry Tuesday is detected automatically,
-                  because NSE publishes no bhavcopy that day)
-  * dates       = every trading day after clearing, up to today / expiry
+  * clearing    = the trading day BEFORE the previous expiry
+                  (e.g. expiry Tue 24 Nov -> clearing Mon 23 Nov; holidays are
+                  detected automatically, because NSE publishes no bhavcopy)
+  * dates       = every trading day after clearing (so starting on the
+                  previous expiry day), up to today / current expiry
 
 Usage
   python update.py           -> update data/ only (used by GitHub Actions)
@@ -263,8 +264,9 @@ def read_sectors():
 
 # ------------------------------------------------------------------- main
 def build(today):
-    clear_nominal, expiry = cycle_for(today)
-    clearing, clear_px = last_trading_day(clear_nominal)
+    prev_expiry_nominal, expiry = cycle_for(today)
+    prev_expiry, _ = last_trading_day(prev_expiry_nominal)            # actual expiry day
+    clearing, clear_px = last_trading_day(prev_expiry - ONE_DAY)      # trading day before it
 
     dates, day_px = [], {}
     d, end = clearing + ONE_DAY, min(today, expiry)
