@@ -26,7 +26,7 @@ const COL = { SYM: 1, SECTOR: 2, CMP: 3, CLR: 4, DATE: 5 };
 const MIN_ROWS = 600;
 
 const STYLE = {
-  GREEN_BG: '#b7e1cd', RED_BG: '#f4c7c3',
+  GREEN_BG: '#00b050', RED_BG: '#ff3b30', CELL_TXT: '#ffffff',
   RED_TXT: '#cc0000', GREEN_TXT: '#38761d', BLUE_TXT: '#1155cc', GOLD_TXT: '#bf9000',
   INPUT_BG: '#fff2cc', DATA_FONT: 'Lora', HEAD_FONT: 'Arial',
 };
@@ -99,7 +99,7 @@ function layout_(sh) {
   sh.getRange(ROW.SEARCH_HDR, COL.SECTOR, 1, nCols - 1)
     .setFontFamily(STYLE.HEAD_FONT).setFontWeight('bold').setHorizontalAlignment('center').setWrap(true);
   sh.getRange(ROW.SEARCH_HDR, COL.SECTOR, 1, 3).setFontSize(10);
-  sh.getRange(ROW.SEARCH_HDR, COL.DATE, 1, CFG.MAX_DAYS).setFontSize(8).setNumberFormat('d mmm yyyy');
+  sh.getRange(ROW.SEARCH_HDR, COL.DATE, 1, CFG.MAX_DAYS).setFontSize(9).setNumberFormat('d mmm yyyy');
   sh.getRange(ROW.SEARCH_HDR, 1, 1, nCols)
     .setBorder(true, true, true, true, true, false, '#000000', SpreadsheetApp.BorderStyle.SOLID);
   sh.getRange(ROW.SEARCH_HDR, 1, 1, COL.CLR)
@@ -130,10 +130,10 @@ function layout_(sh) {
   // ---- row 6: table header
   sh.getRange(ROW.HDR, 1, 1, 3).setValues([['STOCKS', 'SECTOR', 'CMP']]);
   sh.getRange(ROW.HDR, 1, 1, nCols)
-    .setFontFamily(STYLE.HEAD_FONT).setFontWeight('bold').setFontColor(STYLE.RED_TXT)
+    .setFontFamily(STYLE.HEAD_FONT).setFontSize(11).setFontWeight('bold').setFontColor(STYLE.RED_TXT)
     .setHorizontalAlignment('center').setWrap(true);
   sh.getRange(ROW.HDR, COL.CLR).setFontColor('#000000');
-  sh.getRange(ROW.HDR, COL.DATE, 1, CFG.MAX_DAYS).setFontSize(9).setFontWeight('normal').setNumberFormat('d mmm yyyy');
+  sh.getRange(ROW.HDR, COL.DATE, 1, CFG.MAX_DAYS).setFontSize(10).setFontWeight('bold').setNumberFormat('d mmm yyyy');
   sh.setRowHeight(ROW.HDR, 42);
 
   // ---- column widths, freeze
@@ -152,10 +152,10 @@ function layout_(sh) {
     const c = `${fc}${r}`, d = `$${colLetter_(COL.CLR)}${r}`;
     rules.push(SpreadsheetApp.newConditionalFormatRule()
       .whenFormulaSatisfied(`=AND(ISNUMBER(${c}),ISNUMBER(${d}),${c}>${d})`)
-      .setBackground(STYLE.GREEN_BG).setRanges([range]).build());
+      .setBackground(STYLE.GREEN_BG).setFontColor(STYLE.CELL_TXT).setBold(true).setRanges([range]).build());
     rules.push(SpreadsheetApp.newConditionalFormatRule()
       .whenFormulaSatisfied(`=AND(ISNUMBER(${c}),ISNUMBER(${d}),${c}<${d})`)
-      .setBackground(STYLE.RED_BG).setRanges([range]).build());
+      .setBackground(STYLE.RED_BG).setFontColor(STYLE.CELL_TXT).setBold(true).setRanges([range]).build());
   });
   sh.setConditionalFormatRules(rules);
 }
